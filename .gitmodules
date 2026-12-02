@@ -4,14 +4,14 @@
 	active = true
 [submodule "crates/autostart"]
 	path = crates/autostart
-	url = https://github.com/kkkqkx123/gpui-autostart
+	url = https://github.com/kkkqkx123/gui-autostart
 	active = true
 [submodule "crates/tray"]
 	path = crates/tray
-	url = https://github.com/kkkqkx123/gpui-tray
+	url = https://github.com/kkkqkx123/gui-tray
 [submodule "crates/global-hotkey"]
 	path = crates/global-hotkey
-	url = https://github.com/kkkqkx123/gpui-global-hotkey
+	url = https://github.com/kkkqkx123/gui-global-hotkey
 [submodule "crates/gpui-image"]
 	path = crates/gpui-image
 	url = https://github.com/kkkqkx123/gpui-image
