@@ -3,7 +3,7 @@
 # satellite crates, run on the local machine (no CI involved).
 #
 # Usage:
-#   bash script/verify-submodules.sh [--fast]
+#   bash tools/verify-submodules.sh [--fast]
 #
 #   --fast  additionally build every entry with the gpui-fast flavor
 #           (--no-default-features --features gpui-fast). The default run only

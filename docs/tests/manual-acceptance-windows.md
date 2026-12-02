@@ -7,8 +7,8 @@
 先跑统一校验脚本（pin 一致性 + 五个入口的 gpui-kit flavor 编译矩阵）：
 
 ```sh
-bash script/verify-submodules.sh          # 默认 flavor
-bash script/verify-submodules.sh --fast   # 追加 gpui-fast flavor 编译（可选）
+bash tools/verify-submodules.sh          # 默认 flavor
+bash tools/verify-submodules.sh --fast   # 追加 gpui-fast flavor 编译（可选）
 ```
 
 准出：末行 `verify-submodules: OK`。
@@ -108,5 +108,5 @@ autostart.exe verify     # enable → 独立断言 → disable → 独立断言�
 
 ## 重新验证时机
 
-- 任一 submodule 指针更新：先跑 `script/verify-submodules.sh`，再按「改了哪个验哪个」复验对应章节。
+- 任一 submodule 指针更新：先跑 `tools/verify-submodules.sh`，再按「改了哪个验哪个」复验对应章节。
 - gpui-pre / gpui-fast 快照升级：全部章节复验一遍，并加跑 `--fast` 矩阵。

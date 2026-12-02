@@ -57,10 +57,10 @@
 
 目标：submodule 指针更新或代码改动后，一条命令完成机器可断言的部分。
 
-- [ ] `script/verify-submodules.sh`：双 GPUI flavor 编译矩阵（本机平台）+ 五个 submodule 的 gpui pin 与宿主一致性断言（扩展 `check-submodule-pins.py`）。
+- [ ] `tools/verify-submodules.sh`：双 GPUI flavor 编译矩阵（本机平台）+ 五个 submodule 的 gpui pin 与宿主一致性断言（扩展 `check-submodule-pins.py`）。
 - [ ] L1 测试补齐：compograph（cg-graph/cg-geometry 起步）、global-hotkey（热键解析/事件映射）、gpui-image（fixtures 解码断言）。
 - [ ] 本机脚本冒烟：autostart `verify` 子命令、hotkey `--probe`/`--conflict`、gpui-image wasm 编译（`cargo build --target wasm32-unknown-unknown`）。
-- 准出：`script/verify-submodules.sh` 一条命令全绿（本机执行，不依赖 CI）。
+- 准出：`tools/verify-submodules.sh` 一条命令全绿（本机执行，不依赖 CI）。
 
 ### 阶段 1：脚本化事件验证（半自动）
 
@@ -86,13 +86,13 @@
 
 不设固定门禁流程，按影响面手动执行：
 
-- [ ] 阶段 0 全绿（本机跑 `verify-submodules.sh`）。
+- [ ] 阶段 0 全绿（本机跑 `tools/verify-submodules.sh`）。
 - [ ] 阶段 1 冒烟在本机跑一遍（帧基线对比）。
 - [ ] 阶段 2 中受影响面（改了哪个 submodule 就验哪个；snapshot 升级则全量）按 checklist 复验。
 - [ ] `python3 script/check-submodule-pins.py` 与 `script/check-gpui-lock-pin.sh` 通过。
 
 ## 四、执行顺序建议
 
-1. 先做阶段 0 的两个纯脚本项（verify-submodules.sh、pin 校验扩展）——成本最低、立刻防回归。
+1. 先做阶段 0 的两个纯脚本项（tools/verify-submodules.sh、pin 校验扩展）——成本最低、立刻防回归。
 2. 按「缺口最大优先」补 example/bin：`hotkey_probe`（global-hotkey 目前零测试零断言）→ autostart `verify` → compograph `--smoke-frames` → `tray_lifecycle` → gpui-image `--path`。
 3. 阶段 1、2 依赖这些入口，按入口落地顺序推进；复验规则在每次 snapshot 升级时手动执行。

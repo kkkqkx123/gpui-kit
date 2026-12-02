@@ -4,7 +4,7 @@
 
 - 五个 submodule（`compograph`、`tray`、`autostart`、`global-hotkey`、`gpui-image`）都是独立仓库、独立 workspace，与宿主工作区构建图解耦，唯一共享的契约是 **gpui pin**（`gpui-pre =0.3.10` / `gpui-fast 0.1.12`）。端到端验证因此分三层：**crate 自身测试** → **示例程序在真机三平台跑通**（submodule 的功能都是 OS 集成，单元测试覆盖不到真正的端到端路径）→ **与宿主的 pin/锁文件一致性校验**。
 - 目前缺口最大的两处：`compograph` 内嵌测试为 0，`global-hotkey` 内嵌测试为 0；tray / autostart / gpui-image 已有单元测试但均无自动化端到端路径。OS 集成类功能（托盘、自启动、全局热键）的真实验证只能靠人工在真机执行示例，方案将其固化为**可勾选的人工验收清单**，并把可自动化的部分（编译、pin 校验、无头可测逻辑）脚本化。
-- 建议新增 `script/verify-submodules.sh`：本机一条命令跑「编译全矩阵 + pin 一致性」；真机交互验收按平台各跑一轮。当前不建 CI，所有验证均为本机手动执行。
+- 建议新增 `tools/verify-submodules.sh`：本机一条命令跑「编译全矩阵 + pin 一致性」；真机交互验收按平台各跑一轮。当前不建 CI，所有验证均为本机手动执行。
 
 ## 验证分层
 
@@ -72,7 +72,7 @@
 
 ## 落地步骤
 
-1. 新增 `script/verify-submodules.sh`：L2 编译矩阵（本机平台、双 flavor）+ L4 pin 校验，一条命令跑完。
+1. 新增 `tools/verify-submodules.sh`：L2 编译矩阵（本机平台、双 flavor）+ L4 pin 校验，一条命令跑完。
 2. compograph / global-hotkey 各补一轮 L1 测试（优先纯逻辑层）。
 3. tray / autostart / global-hotkey / gpui-image 的真机验收项整理为各仓库 `docs/` 下的 checklist（按上表），发版前逐项勾选。
 4. Linux 冒烟（autostart XDG 断言、global-hotkey xvfb+xdotool）作为本机可重复执行的脚本保留，不接 CI。
