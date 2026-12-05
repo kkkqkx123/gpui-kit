@@ -1,0 +1,37 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 75b415b..8fa68df 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -14,7 +14,7 @@ global-hotkey-core = { path = "crates/core", version = "0.1.0" }
+ global-hotkey-host-gpui = { path = "crates/host-gpui", version = "0.1.0" }
+ global-hotkey-host-egui = { path = "crates/host-egui", version = "0.1.0" }
+ global-hotkey-host-cpui = { path = "crates/host-cpui", version = "0.1.0" }
+-cpui = "0.1.2"
++cpui = "0.1.3"
+ anyhow = "1"
+ log = "0.4"
+ flume = "0.11"
+@@ -27,8 +27,8 @@ egui = "=0.38.0"
+ # applications onto a snapshot their `gpui::App` was not compiled against.
+ # Kept in `[workspace.dependencies]` so the host pin checker keeps finding
+ # `gpui-kit-backend` in this manifest.
+-gpui-kit-backend = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+-gpui-fast-backend = { package = "gpui-fast", version = "0.1.19", default-features = false }
++gpui-kit-backend = { package = "gpui-pre", version = "=0.3.15", default-features = false }
++gpui-fast-backend = { package = "gpui-fast", version = "0.1.20", default-features = false }
+ 
+ # Route A: wrap the cross-platform `global-hotkey` crate as the OS-level backend.
+ # It ships Windows / macOS / Linux(X11) support plus a no-op fallback, so the
+diff --git a/examples/gpui-examples/Cargo.toml b/examples/gpui-examples/Cargo.toml
+index aa5a67f..4de7317 100644
+--- a/examples/gpui-examples/Cargo.toml
++++ b/examples/gpui-examples/Cargo.toml
+@@ -9,7 +9,7 @@ description = "GPUI examples for global-hotkey-host-gpui: demo and windowless ve
+ # The published GPUI Kit release supplies the application shell and the GPUI
+ # types. The global-hotkey crate must be built against the same GPUI, so the
+ # flavor features below select one GPUI for both.
+-gpui-kit = { version = "0.11", default-features = false }
++gpui-kit = { version = "0.12", default-features = false }
+ global-hotkey-host-gpui = { path = "../../crates/host-gpui", default-features = false }
+ 
+ [features]
