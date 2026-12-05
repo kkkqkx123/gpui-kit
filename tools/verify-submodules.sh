@@ -95,10 +95,13 @@ build_one() {
 matrix() {
     # gpui-kit flavor (default features).
     build_one "hotkey_probe"     "$ROOT/crates/global-hotkey" cargo build -p hotkey_probe
+    build_one "global-hotkey-host-cpui" "$ROOT/crates/global-hotkey" cargo build -p global-hotkey-host-cpui
     build_one "autostart CLI"    "$ROOT/crates/autostart"     cargo build --example autostart
     build_one "tray_lifecycle"   "$ROOT/crates/tray"          cargo build -p tray_lifecycle
+    build_one "tray-host-cpui"   "$ROOT/crates/tray"          cargo build -p tray-host-cpui
     build_one "image_demo"       "$ROOT/crates/gpui-image"    cargo build -p image_demo
     build_one "compograph"       "$ROOT/crates/compograph"    cargo build -p compograph
+    build_one "compograph-host-cpui" "$ROOT/crates/compograph" cargo build -p compograph-host-cpui
 
     if [ $FAST -eq 1 ]; then
         build_one "hotkey_probe (fast)"   "$ROOT/crates/global-hotkey" cargo build -p hotkey_probe --no-default-features --features gpui-fast

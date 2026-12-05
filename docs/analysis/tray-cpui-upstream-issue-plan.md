@@ -3,7 +3,7 @@
 - 分析日期：2026-12-03
 - 依据：`docs/cpui/tray-cpui-support-analysis.md`（下称"前文"）识别的三项 CPUI 前置约定
   （3.1 异步驱动公约、3.2 图标转换约定、3.3 快捷键名映射表）。
-- 目标仓库实测：`E:/project/cpui`，`cpui` / `cpui-render` 已发布 0.1.2，
+- 目标仓库实测：`E:/project/cpui`，`cpui` / `cpui-render` 已发布 0.1.3，
   版本策略见 `docs/versioning.md`（0.1.0 起冻结 public API，minor 版本即可 breaking）。
 
 ## 1. 目标仓库的实际情况（对提交方式的影响）

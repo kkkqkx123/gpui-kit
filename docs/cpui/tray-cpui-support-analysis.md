@@ -1,13 +1,15 @@
 # tray 补充 CPUI 支持：需 CPUI 先提供的功能
 
 - 分析日期：2026-12-02
-- 背景：`docs/gpui-kit-submodule-analysis.md` 判定 `tray`「可行但改造面最大，待 `host-cpui`」。
+- 背景：`docs/gpui-kit-submodule-analysis.md` 判定 `tray`「可行但改造面最大，待 `host-cpui`」。该 `host-cpui` 已于上游 `gui-tray` `a1b24c3` 落地并通过编译验证。
   本文档回答：如果要补 `tray-host-cpui`，CPUI 侧需要先提供哪些功能。
 - 方法：对 `crates/tray` 内 `core` / `host-gpui` / `host-egui` 三实现做静态对比，
   以 `global-hotkey/host-cpui`（已落地、编译验证）为桥接范本，以 CPUI 本体源码为能力基线，
   另用 ctx7 查 `ksni` 上游约束做交叉确认。
-- 结论先行：CPUI 侧约八成能力已就绪，`tray-core` 可原样复用；真正要"先提供/先拍板"的只有三项，
-  其中只有异步驱动公约是阻塞项。
+- 结论先行（2026-12-05 更新）：三项均已收口——异步驱动按 A 落地（#111 关闭为 not planned），
+  快捷键名由 CPUI #214 的 `Shortcut::to_text` 统一（待 0.1.4 发布后替换本地表），
+  图标转换仍按 3.2 的临时规则（只取 1x，带 `Result` 错误）实现。`tray-host-cpui` 已在
+  `gui-tray` `a1b24c3` 落地并通过编译验证。
 
 ## 1. 对比基线：gpui 与 egui 两个 host 的差异
 
@@ -49,18 +51,17 @@
 
 ## 3. 需 CPUI 先提供/先拍板的三项
 
-### 3.1 异步驱动公约（阻塞项）
+### 3.1 异步驱动公约（已解决：按 A 落地）
 
 - 事实：`PlatformDriver::run` 是 `async fn`（`core/platform.rs`）；
   Linux 后端 `drive_loop` 内 `tray.spawn().await`（`core/platform/linux.rs`），
   经 ctx7 查 `ksni` 上游确认其 `spawn` 要求 Tokio runtime。
 - `host-gpui` 靠 GPUI 执行器驱动，`host-egui` 靠专用线程 `pollster::block_on`。
   CPUI 无内置异步执行器，与 egui 处境相同。
-- CPUI 侧二选一，先拍板：
-  - A（推荐，零框架改动）：允许 `tray-host-cpui` 照 egui 方案自带专用线程跑 `driver.run()`；
-  - B：CPUI 补一个最小后台执行器或 `block_on` 公约，各 satellite 统一使用。
-- 在结论出来前，`tray-host-cpui` 只能按 A 动工，并接受多一个常驻线程与
-  `pollster`/Tokio 相关依赖。
+- 结论（CPUI issue #111，2026-12-05 关闭为 not planned）：CPUI 不引入异步执行器，
+  也不需要框架改动；卫星仓照 egui 方案自带专用线程跑 `driver.run()`，用
+  `pollster::block_on` 驱动 ksni，事件经 `flume` + `Waker::wake()` 回主线程。
+  `tray-host-cpui` 已按此实现，多一个常驻线程是既定成本。
 
 ### 3.2 图标转换约定
 
@@ -81,11 +82,13 @@
 - `TrayAccelerator` 的 key 是框架原生命名（`"a"`、`"f1"`、`"space"`、`"left"`…），
   CPUI `KeyCode::Char` / `Key::Named` 需翻译，且 `Key` 是 `#[non_exhaustive]`，
   未来加键不能在这里编译爆炸。
-- 直接复用 `global-hotkey/host-cpui` 已验证的 `hotkey_from_cpui` 与
-  `cpui_key_name` 对应表：`ctrl/alt/shift/cmd` 映射到
-  `control/alt/shift/platform`，未知键回退注册期报错；
-  Super 系与 CPUI 无法命名的键走 `from_str` 式直建逃生。
-  映射表归 CPUI 输入语义所有，冻结后 `tray-host-cpui` 与后续 satellite 共用一份。
+- 结论（CPUI issue #113 → PR #214）：CPUI 以 `Shortcut::to_text` 作为唯一的按键名映射
+  （`mod-...` + `f1`/`pageup`/`insert` 等规范名），不再维护文档表。该 API 在 0.1.3 之后
+  合入 `dev`，尚未发布；因此 `tray-host-cpui` 暂时保留本地 `cpui_key_name` 表，
+  等下一个 patch 发布后改为 `to_text` + 编辑命令/空白字符回退，避免提前复制规范名。
+- 当前本地表继续复用 `global-hotkey/host-cpui` 已验证的 `hotkey_from_cpui` 与
+  `cpui_key_name`：`ctrl/alt/shift/cmd` 映射到 `control/alt/shift/platform`，
+  未知键回退注册期报错；Super 系与 CPUI 无法命名的键走 `from_str` 式直建逃生。
 
 ## 4. 明确不需要 CPUI 提供的清单（避免照搬 gpui）
 
@@ -120,7 +123,7 @@
   `event.rs`（`TrayEvent`）、`icon.rs`（三态图标）、`menu.rs`（`resolve_menu`）、
   `platform.rs` + `platform/{linux,macos,windows,null}.rs`、Linux `drive_loop`
   （`platform/linux.rs`）。
-- CPUI 基线（`~/code/cpui`，已发布 0.1.2）：`crates/cpui/src/app.rs`（`App::ui`、
+- CPUI 基线（`~/code/cpui`，已发布 0.1.3）：`crates/cpui/src/app.rs`（`App::ui`、
   `Waker`）、`ui.rs`（`Ui::waker`）、`action.rs`（`Action`、`Ui::action`、`Ui::trigger`）、
   `input.rs`（`Shortcut`、`Mods`）、`ui/image.rs`（`Bitmap::from_rgba`），
   `ui/menu.rs`（`MenuItem::shortcut`、`MenuItem::action`）。
