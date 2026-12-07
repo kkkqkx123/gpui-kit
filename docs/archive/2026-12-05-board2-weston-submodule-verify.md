@@ -83,8 +83,12 @@ data_table 等早先怀疑点经逐行确认均为存 struct/return/detach，無
 
 ## 已知异常（非本次目标，详见 `docs/issue/gpui-linux-idle-quit-hang.md`）
 
-- hotkey/autostart 探针在空闲会话上 `cx.quit()` 后事件循环不退出。
-  已定位到 GPUI 所用 calloop 的 stop/wakeup 语义，与 weston 无关。
+- hotkey/autostart 探针在空闲会话上 `cx.quit()` 后事件循环不退出
+  （状态：未解决）。已定位到 GPUI 所用 calloop 的 stop/wakeup 语义，
+  与 weston 无关（c588 debian+xfce 复现，且 bridge 修复后 `--probe`
+  照样 hang，证实独立）。修要动上游；当前验证改判输出、不判退出码。
   详情与复现见 `docs/issue/gpui-linux-idle-quit-hang.md`。
-- 同板 GPU 路径另有独立结论：Mali Vulkan blob 缺
-  `VK_KHR_wayland_surface`，见 dev 文档镜像侧章节。
+- GPU 窗口路径（状态：未解决，待新固件）。Mali blob 有 swapchain 但
+  无任何 WSI surface 扩展（xlib/xcb/wayland 全缺，不止 wayland）；
+  lavapipe 有全套 WSI 但 Mesa 20.3.5 的 `max_color_attachments=2` 不满足
+  wgpu 30 默认要的 8。见本文 xfce 轮 GPU 小节与 dev 文档镜像侧章节。
