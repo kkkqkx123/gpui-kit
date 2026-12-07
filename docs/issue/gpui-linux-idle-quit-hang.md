@@ -2,10 +2,11 @@
 
 ## 现象
 
-无窗 GPUI 程序（submodule 的 `hotkey_probe`、`autostart_demo hosts`）在
-board2/weston 空闲会话上：业务逻辑全部执行完毕并打印结果，`cx.quit()`
-已调用，但进程不退出，主线程永久停在 epoll 等待。`tray_probe`
+无窗 GPUI 程序（submodule 的 `hotkey_probe --probe`、`autostart_demo hosts`）
+在空闲会话上：业务逻辑全部执行完毕并打印结果，`cx.quit()` 已调用，
+但进程不退出，主线程永久停在 epoll 等待。`tray_probe`
 （async-io 定时泵，不走 GPUI loop）退出干净，可排除环境因素。
+2026-12-07 在 c588 debian+xfce 上复现（与合成器无关）。
 
 ## 机制
 

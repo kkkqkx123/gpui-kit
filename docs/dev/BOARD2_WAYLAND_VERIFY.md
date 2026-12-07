@@ -85,7 +85,12 @@ gpui-kit 本体假定可信，不测。本文件前半部分（hello_world 上�
 - 新固件出来后，GPU 路径用已删的 `hello_world` 方案重验（届时重编即可，
   工具链与 env 脚本都在）。
 - board2 的 `/usr/lib/libvulkan.so.1*`（测试借放）待新固件自带 loader 后删掉。
-- debian+xfce 构建（c588，5.10 树本树 `bullseye-desktop-arm64`）在容器里
-  跑着，debootstrap 偶发丢包，已换官方源循环重试；产出进
-  `output/releases/.../DEBIAN/`，与 buildroot 版隔离（buildroot 版已备份
-  至 `/data/kkkqkx/c588-buildroot-img-backup/`）。
+- debian+xfce 构建已完成（2026-12-05）：devs 临时免密 sudo（已删）+
+  原生 `sudo -E ./build.sh debian && ./build.sh updateimg`。三处坎：
+  build.sh 无 TTY 下 `read -t 10` 秒死（副本加 `|| true`）；ustc 的
+  bullseye-security 404（EOL，devs 副本 `configure` 关 security/updates）；
+  root SHELL=zsh 导致裸 `chroot` 失败（副本显式 `/bin/bash`）。以上均为
+  devs 副本改动，不回传。产出 `output/releases/DEBIAN/update.img`
+  （3.8G，xfce4+lightdm，debug overlay），buildroot 版在
+  `/data/kkkqkx/c588-buildroot-img-backup/` 未动。docker 方案已废弃
+  （容器/镜像/日志全删，dockerd 已停，后续禁用 docker）。
