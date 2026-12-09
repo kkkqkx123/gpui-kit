@@ -1,4 +1,18 @@
 [workspace]
+# Nested workspace roots live under this directory (each owns its own
+# `[workspace]` + `[workspace.package]`). Without `exclude`, a consumer that
+# depends on both a member of this workspace and a crate of a nested one
+# misresolves the nested crate's `workspace = true` inheritance against this
+# root (whichever workspace loads first claims overlapping paths), failing
+# with `workspace.package.license was not defined`. Keep every nested root
+# listed here so inner workspaces always resolve against themselves.
+exclude = [
+    "crates/autostart",
+    "crates/compograph",
+    "crates/global-hotkey",
+    "crates/gpui-image",
+    "crates/tray",
+]
 default-members = ["crates/story"]
 members = [
     "crates/kit",
