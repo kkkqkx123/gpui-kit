@@ -563,7 +563,10 @@ where
         };
         let (lo, hi) = self.nice_value_extent(value_fn.as_ref());
         let scale = ScaleLinear::new(
-            [V::from_str_radix(&lo.to_string(), 10).ok()?, V::from_str_radix(&hi.to_string(), 10).ok()?],
+            [
+                V::from_str_radix(&lo.to_string(), 10).ok()?,
+                V::from_str_radix(&hi.to_string(), 10).ok()?,
+            ],
             [baseline, far],
         );
         Some((scale, baseline, far))
@@ -722,7 +725,22 @@ where
         } else {
             TEXT_GAP * 4.
         };
-        (band_gap, value_end_gap)
+        // The value-axis tick labels are centred on their ticks, so the ones at
+        // either end of the axis hang half a label past it: keep that half clear
+        // on both sides, as the vertical value axis keeps its labels clear.
+        let value_label_half = if self.value_axis {
+            self.value_tick_labels()
+                .iter()
+                .map(|label| measure_text_width(label, font_size, window))
+                .fold(0f32, f32::max)
+                / 2.
+        } else {
+            0.
+        };
+        (
+            band_gap.max(value_label_half),
+            value_end_gap.max(value_label_half),
+        )
     }
 
     /// The extent `(start, length)` of the bars along the value axis, which the
@@ -1332,7 +1350,8 @@ fn value_tick_positions(far: f32, baseline: f32, count: usize) -> Vec<f32> {
 fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
     let steps = count.saturating_sub(1).max(1) as f32;
     let span = hi - lo;
-    if !(span > 0.) || !span.is_finite() {
+    // `is_finite` also rejects NaN, which `<=` lets through.
+    if !span.is_finite() || span <= 0. {
         return (lo, hi);
     }
     let raw = span / steps;
@@ -1343,7 +1362,11 @@ fn nice_extent(lo: f32, hi: f32, count: usize) -> (f32, f32) {
         if (nhi - nlo) / step <= steps + 1e-3 {
             // Keep the tick count: grow the side away from zero if a step is spare.
             let spare = steps - ((nhi - nlo) / step).round();
-            return if nlo < 0. && nhi <= 0. { (nlo - spare * step, nhi) } else { (nlo, nhi + spare * step) };
+            return if nlo < 0. && nhi <= 0. {
+                (nlo - spare * step, nhi)
+            } else {
+                (nlo, nhi + spare * step)
+            };
         }
     }
     (lo, hi)
@@ -1538,5 +1561,44 @@ mod tests {
         assert!((down.size.height - 2. * up.size.height).abs() < 0.01);
         assert!(up.origin.x < down.origin.x);
         assert_eq!(up.size.width, band_scale.band_width());
+    }
+
+    /// The value-axis tick labels are centred on their ticks, so the one at
+    /// either end of a horizontal chart hangs half a label past the plot
+    /// unless the band scale keeps that half clear. Seven digits at the
+    /// default size are 42px wide in the test font, 21px each side of a tick
+    /// 8px from the edge.
+    #[gpui::test]
+    fn a_horizontal_value_axis_keeps_its_tick_labels_inside(cx: &mut gpui::TestAppContext) {
+        use gpui::{Bounds, point, px, size};
+
+        use crate::plot::Plot as _;
+
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(120.)));
+        let mut chart = BarChart::new([1234567f64, 2345678.])
+            .band(|v| format!("{v}"))
+            .value(|v| *v)
+            .alignment(BarAlignment::Left)
+            .value_axis(true);
+
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            // `prepaint` measures the label gaps the rest of the frame reads.
+            chart.prepaint(bounds, window, cx);
+            let (_, baseline, far) = chart.value_scale(bounds).expect("a value scale");
+            let ticks = value_tick_positions(far, baseline, chart.value_tick_count);
+            let width = bounds.size.width.as_f32();
+            for (label, tick) in chart.value_tick_labels().into_iter().zip(ticks) {
+                let half = measure_text_width(&label, px(TEXT_SIZE), window) / 2.;
+                assert!(
+                    tick - half >= 0.,
+                    "{label:?} runs off the left edge at {tick}"
+                );
+                assert!(
+                    tick + half <= width,
+                    "{label:?} runs off the right edge at {tick}"
+                );
+            }
+        });
     }
 }

@@ -29,6 +29,16 @@ pub struct MessageScrollerState {
     /// The hint still has to reach the list. GPUI's list drops every height
     /// hint on its first layout, so a hint is applied once it has laid out.
     uniform_item_height_pending: bool,
+    /// What a scroll last reported to observers, see
+    /// [`Self::notify_if_scrolled_changed`].
+    reported: std::cell::Cell<Option<ScrolledState>>,
+}
+
+/// What a scroll can change of what the state reports to its observers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ScrolledState {
+    scrolled_up: bool,
+    following_tail: bool,
 }
 
 impl MessageScrollerState {
@@ -44,6 +54,7 @@ impl MessageScrollerState {
             entity,
             uniform_item_height: None,
             uniform_item_height_pending: false,
+            reported: std::cell::Cell::new(None),
         }
     }
 
@@ -59,12 +70,35 @@ impl MessageScrollerState {
         list_state.set_scroll_handler(move |_, _, cx| {
             let weak_state = weak_state.clone();
 
-            cx.defer(move |cx| {
-                let _ = weak_state.update(cx, |_, cx| cx.notify());
-            });
+            cx.defer(move |cx| Self::notify_if_scrolled_changed(&weak_state, cx));
         });
 
         list_state
+    }
+
+    /// Notify observers after a scroll only when it changed whether the list
+    /// is scrolled up or following its tail.
+    ///
+    /// The list already redraws the view holding it on every scroll. A
+    /// notification on every scroll event would make that view count as
+    /// changed, so a scroll layer (GPUI Fast) renders all its rows again each
+    /// frame. Observers that need the exact position read
+    /// [`Self::logical_scroll_top`] when they render.
+    fn notify_if_scrolled_changed(state: &gpui::WeakEntity<Self>, cx: &mut App) {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let changed = {
+            let state = state.read(cx);
+            let now = ScrolledState {
+                scrolled_up: state.is_scrolled_up(),
+                following_tail: state.is_following_tail(),
+            };
+            state.reported.replace(Some(now)) != Some(now)
+        };
+        if changed {
+            state.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// Estimate every row not yet measured at `height`, so the scrollbar is
@@ -266,8 +300,9 @@ impl MessageScrollerState {
     /// and they land out of view. GPUI can only hint every row that has none,
     /// which also marks each measured row to be measured again, so a splice
     /// that replaces rows in place (a streaming message) hands over nothing,
-    /// and so does an append to the tail that is followed when its rows fit in
-    /// the view: they come into view, and are measured as they are laid out.
+    /// and so does a splice into a list that shows its end, as an append to
+    /// the followed tail, when its rows and the rows after them fit in the
+    /// view: they come into view, and are measured as they are laid out.
     fn hint_for_rows_added_out_of_view(
         &self,
         old_range: &Range<usize>,
@@ -279,11 +314,19 @@ impl MessageScrollerState {
         if count <= old_range.len() {
             return None;
         }
-        if self.list_state.is_following_tail() && old_range.start == self.list_state.item_count() {
-            // The list scrolls to its new end: rows that do not fit in the view
-            // end up above it.
-            let added = (count - old_range.len()) as f32;
-            let fits = height * added <= self.list_state.viewport_bounds().size.height;
+        let item_count = self.list_state.item_count();
+        // The list shows its end after the splice when it follows its tail and
+        // the rows go in at the end, or when it keeps no row at its top: a
+        // bottom-aligned list at its end, or any list right after
+        // `scroll_to_end`. There the rows after the splice stay at the bottom
+        // of the view, so the rows added end up above it only when they and
+        // the rows after them do not fit in it. Each row counts at the hint,
+        // not at its measured height: rows that a misestimate leaves just
+        // above the view are still measured in the list's overdraw.
+        let shows_end = self.list_state.is_following_tail() && old_range.start == item_count;
+        if shows_end || self.list_state.logical_scroll_top().item_ix >= item_count {
+            let rows = (count + (item_count - old_range.end)) as f32;
+            let fits = height * rows <= self.list_state.viewport_bounds().size.height;
             return (!fits).then_some(height);
         }
         // Rows put in before the row at the view's top stay above the view, as
@@ -568,9 +611,7 @@ impl RenderOnce for MessageScroller {
                 gpui_base::ScrollBounce::new((root_id.clone(), "bounce"), &list_state, list)
                     .on_scroll({
                         let state = self.state.downgrade();
-                        move |_, cx| {
-                            let _ = state.update(cx, |_, cx| cx.notify());
-                        }
+                        move |_, cx| MessageScrollerState::notify_if_scrolled_changed(&state, cx)
                     }),
             )
             // The fade sits above the rows but below the scrollbar and the
@@ -820,7 +861,10 @@ mod tests {
         });
         cx.run_until_parked();
         painted.borrow_mut().clear();
+        // Refresh first: GPUI Fast reuses a clean frame without prepainting
+        // its rows again, which would leave `painted` empty.
         cx.update(|window, cx| {
+            window.refresh();
             _ = window.draw(cx);
         });
         let viewport = cx.update(|_, cx| state.read(cx).list_state.viewport_bounds());
@@ -957,9 +1001,21 @@ mod tests {
         rows: usize,
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<MessageScrollerState>, &mut gpui::VisualTestContext) {
+        hinted_with(rows, ListAlignment::Top, cx)
+    }
+
+    /// [`hinted`], with `alignment`.
+    fn hinted_with(
+        rows: usize,
+        alignment: ListAlignment,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<MessageScrollerState>, &mut gpui::VisualTestContext) {
         cx.update(crate::init);
-        let state =
-            cx.new(|cx| MessageScrollerState::new(rows, cx).with_uniform_item_height(px(40.)));
+        let state = cx.new(|cx| {
+            MessageScrollerState::new(rows, cx)
+                .with_uniform_item_height(px(40.))
+                .with_alignment(alignment)
+        });
         let (_, cx) = cx.add_window_view({
             let state = state.clone();
             move |_, _| ScrollerHarness { state }
@@ -1107,6 +1163,70 @@ mod tests {
             state.scroll_to_end(cx);
             append(state, cx, "an append right after scroll_to_end");
         });
+    }
+
+    /// At its end a bottom-aligned list keeps no row at its top, so the rows
+    /// after a splice stay at the bottom of the view. A row put in where it
+    /// and the rows after them fit in the view lands in view and hands over
+    /// no hint, while a row put in further up, or a page of earlier rows,
+    /// ends up above the view and still counts toward the scroll range: in a
+    /// transcript longer than the view and in one shorter than it.
+    #[gpui::test]
+    fn a_splice_at_the_end_of_a_bottom_aligned_list_hints_only_rows_above_the_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const ROWS: usize = 500;
+        for rows in [100, 2] {
+            let (state, cx) = hinted_with(rows, ListAlignment::Bottom, cx);
+            // Three rows above the end, or at the start of a shorter list:
+            // the row put in and the rows after it take at most 160px at the
+            // hint, in a 400px view.
+            let in_view = rows.saturating_sub(3);
+            cx.update(|_, cx| {
+                let state = state.read(cx);
+                assert_eq!(
+                    state.logical_scroll_top().item_ix,
+                    rows,
+                    "{rows} rows: at the end"
+                );
+                assert!(state.is_following_tail(), "{rows} rows");
+                assert_eq!(
+                    state.hint_for_rows_added_out_of_view(&(in_view..in_view), 1),
+                    None,
+                    "{rows} rows: a row put in in view"
+                );
+                if let Some(above) = rows.checked_sub(50) {
+                    assert_eq!(
+                        state.hint_for_rows_added_out_of_view(&(above..above), 1),
+                        Some(px(40.)),
+                        "{rows} rows: a row put in above the view"
+                    );
+                }
+            });
+            if rows > 10 {
+                // The state hands the row put in no hint. GPUI Fast gives it the
+                // list's uniform height, so the list knows at once that it is
+                // still at its end; the default backend leaves it with no
+                // height until it is laid out, so the list cannot yet tell.
+                let at_end = cfg!(feature = "gpui-fast").then_some(true);
+                cx.update(|_, cx| {
+                    state.update(cx, |state, cx| {
+                        assert!(state.splice(in_view..in_view, 1, cx));
+                        assert_eq!(state.list_state.is_scrolled_to_end(), at_end);
+                    })
+                });
+                draw(cx);
+            }
+
+            let before = max_offset(&state, cx);
+            cx.update(|_, cx| state.update(cx, |state, cx| assert!(state.prepend(ROWS, cx))));
+            draw(cx);
+            let after = max_offset(&state, cx);
+            assert!(
+                after - before > px(40. * (ROWS as f32 - 20.)),
+                "{rows} rows: rows prepended above the view should count, got {before:?} then {after:?}"
+            );
+        }
     }
 
     /// The hint for rows put in leaves the reader on the row he reads, and
@@ -1275,5 +1395,50 @@ mod tests {
         assert!(scroller.jump_button_renderer.is_some());
         assert_eq!(scroller.jump_button_transition, Duration::from_millis(300));
         assert_eq!(scroller.bottom_fade, Some(gpui::white()));
+    }
+
+    /// A wheel scroll notifies the state's observers only when it changes
+    /// whether the list is scrolled up or following its tail, not once per
+    /// scroll event: the list already redraws its holder on every scroll.
+    #[gpui::test]
+    fn scrolling_notifies_observers_only_when_the_scrolled_state_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let state = cx.new(|cx| MessageScrollerState::new(300, cx));
+        let notified = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _observer = cx.update({
+            let notified = notified.clone();
+            let state = state.clone();
+            move |cx| cx.observe(&state, move |_, _| notified.set(notified.get() + 1))
+        });
+        let (_, cx) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| ScrollerHarness { state }
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        };
+        draw(cx);
+        cx.update(|_, cx| assert!(state.read(cx).is_following_tail()));
+        let before = notified.get();
+
+        for _ in 0..20 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(200.), px(200.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(30.))),
+                ..Default::default()
+            });
+            draw(cx);
+        }
+        cx.update(|_, cx| assert!(state.read(cx).is_scrolled_up()));
+        let during = notified.get() - before;
+        assert!(
+            (1..=2).contains(&during),
+            "20 wheel steps away from the tail notified {during} times"
+        );
     }
 }
