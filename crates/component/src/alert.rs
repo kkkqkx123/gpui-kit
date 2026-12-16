@@ -1,4 +1,4 @@
-use gpui_base::LogicalStyledExt as _;
+use gpui_base::{LogicalStyledExt as _, SelectableText};
 use std::rc::Rc;
 
 use gpui::{
@@ -187,6 +187,7 @@ impl RenderOnce for Alert {
         let bg = self.variant.bg(cx);
         let fg = self.variant.fg(cx);
         let border_color = self.variant.border_color(cx);
+        let message_id = self.id.clone();
 
         h_flex()
             .flex_row_dir(cx)
@@ -228,10 +229,14 @@ impl RenderOnce for Alert {
                                     )
                                 })
                             })
-                            .child(
-                                self.message
-                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2))),
-                            ),
+                            .child(match self.message.style(TextViewStyle::default().paragraph_gap(rems(0.2))) {
+                                // Plain message text is content: keep it
+                                // selectable like the rich text variant.
+                                Text::String(text) => {
+                                    SelectableText::new(message_id, text).into_any_element()
+                                }
+                                text => text.into_any_element(),
+                            }),
                     ),
             )
             .when_some(self.on_close, |this, on_close| {
