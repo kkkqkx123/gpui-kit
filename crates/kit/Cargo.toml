@@ -1,6 +1,6 @@
 [package]
 name = "gpui-kit"
-version = "1.0.0"
+version = "1.2.0"
 description = "GPUI Kit: one dependency for building desktop applications with GPUI, GPUI Base, GPUI Component and default assets."
 keywords = ["desktop", "gpui", "shadcn", "ui", "uikit"]
 categories = ["gui"]
@@ -45,6 +45,8 @@ driver = ["test-support", "dep:anyhow", "dep:image", "dep:serde_json", "dep:smol
 # that `driver` reaching a release build through feature unification is still
 # refused; turning it on must be a deliberate choice.
 driver-in-release = ["driver"]
+# Enable Subsecond on the selected engine for debug builds under dx serve.
+hot-reload = ["gpui?/hot-reload", "gpui-fast?/hot-reload"]
 # Frame-event instrumentation remains opt-in for performance builds.
 profiler = ["gpui?/profiler", "gpui-fast?/profiler"]
 inspector = ["gpui?/inspector", "gpui-base/inspector", "gpui-component?/inspector", "gpui-fast?/inspector"]

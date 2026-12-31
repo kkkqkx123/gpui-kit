@@ -38,7 +38,9 @@ frame. The same contract applies to `open_alert_dialog`, `open_sheet`, and
 `open_sheet_at`. Keep builders cheap and idempotent. Create persistent entities
 before opening and capture their handles, so rebuilding preserves editing state.
 
-`open_dialog` initially focuses the dialog shell. To focus its content, use a
+`open_dialog` initially focuses the dialog shell. Once drawn, focus moves to the
+first control, or to the `primary()` button of the `footer` when nothing before
+the footer takes focus. To focus other content, use a
 one-time guard inside the builder, created separately for each opening.
 Unconditionally focusing on every rebuild steals focus from other controls or
 nested dialogs.
@@ -127,6 +129,21 @@ a dialog that already fits keeps its requested size and default position.
 
 Call `.centered()` to center the dialog vertically instead of using `margin_top`.
 The same window margins still constrain the surface.
+
+What `child` adds scrolls by itself. `content` does not, as it may hold a header
+and a footer that stay in place: give the part between them its own scroll area.
+
+```rust
+use gpui_kit::component::{scroll::ScrollableElement, v_flex};
+
+dialog.content(|content, _, _| {
+    content
+        .min_h_0()
+        .child(DialogHeader::new().child(DialogTitle::new().child("Settings")))
+        .child(v_flex().flex_1().overflow_y_scrollbar().child(form.clone()))
+        .child(DialogFooter::new().child(Button::new("close").label("Close")))
+})
+```
 
 ### Dialog Options
 
@@ -241,6 +258,14 @@ Button::new("submit")
 let id = window.open_dialog(cx, |dialog, _, _| dialog.title("Pending approvals"));
 // Later, when the last approval is resolved:
 window.close_dialog_by_id(id, cx);
+```
+
+`active_dialog` returns the `DialogId` of the top dialog. Compare it with a stored id to close your dialog only while nothing is open above it:
+
+```rust
+if window.active_dialog(cx) == Some(id) {
+    window.close_dialog(cx);
+}
 ```
 
 ## Declarative API

@@ -175,6 +175,9 @@ pub struct SliderState {
     dragging: bool,
     /// The touch drag this slider claimed, while one is live.
     touch_drag: Option<TouchDrag>,
+    /// The value a drag began at, while it moves a range whose thumbs stood at
+    /// one place.
+    stacked_value: Option<SliderValue>,
 }
 
 /// A touch drag claimed by a slider.
@@ -199,6 +202,7 @@ impl SliderState {
             mapping: ValueMapping::default(),
             dragging: false,
             touch_drag: None,
+            stacked_value: None,
         }
     }
 
@@ -457,6 +461,27 @@ impl SliderState {
         }
     }
 
+    fn drag_thumb(
+        &mut self,
+        axis: Axis,
+        position: Point<Pixels>,
+        mut is_start: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The first move of a drag.
+        if !self.dragging {
+            let stacked = self.value.is_range() && self.percentage.start == self.percentage.end;
+            self.stacked_value = stacked.then_some(self.value);
+        }
+        if let Some(value) = self.stacked_value {
+            self.value = value;
+            self.update_thumb_pos();
+            is_start = self.is_nearer_start(axis, position, cx);
+        }
+        self.update_value_by_position(axis, position, is_start, window, cx);
+    }
+
     /// Update value by mouse position
     #[doc(hidden)]
     pub fn update_value_by_position(
@@ -709,6 +734,7 @@ pub struct Slider {
     axis: Axis,
     disabled: bool,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     focus: Option<FocusHandle>,
     base: Div,
     children: Vec<AnyElement>,
@@ -721,6 +747,7 @@ impl Slider {
             axis: Axis::Horizontal,
             disabled: false,
             accessibility_label: None,
+            accessibility_id: None,
             focus: None,
             base: div(),
             children: Vec::new(),
@@ -744,6 +771,12 @@ impl Slider {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
         self
     }
 
@@ -790,6 +823,7 @@ impl RenderOnce for Slider {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .aria_numeric_value(state.value().end() as f64)
             .aria_min_numeric_value(state.min_value() as f64)
             .aria_max_numeric_value(state.max_value() as f64)
@@ -954,7 +988,7 @@ impl RenderOnce for SliderTrack {
                             cx.stop_propagation();
                             match event.phase {
                                 TouchPhase::Started | TouchPhase::Moved => {
-                                    state.update_value_by_position(
+                                    state.drag_thumb(
                                         axis,
                                         event.position,
                                         drag.is_start,
@@ -1156,13 +1190,7 @@ impl RenderOnce for SliderThumb {
                         move |state, event: &DragMoveEvent<DragThumb>, window, cx| {
                             let DragThumb((id, start)) = event.drag(cx);
                             if *id == entity_id {
-                                state.update_value_by_position(
-                                    axis,
-                                    event.event.position,
-                                    *start,
-                                    window,
-                                    cx,
-                                );
+                                state.drag_thumb(axis, event.event.position, *start, window, cx);
                             }
                         },
                     ))
@@ -1347,7 +1375,9 @@ mod tests {
 
         impl Render for Focusable {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                Slider::new(&self.state).track_focus(&self.focus)
+                Slider::new(&self.state)
+                    .track_focus(&self.focus)
+                    .accessibility_id("player.volume")
             }
         }
 
@@ -1364,6 +1394,7 @@ mod tests {
                 .find(|node| node.role() == Some(Role::Slider))
                 .expect("a slider node");
             assert_eq!(slider.focused(), Some(true));
+            assert_eq!(slider.author_id(), Some("player.volume"));
         });
     }
 

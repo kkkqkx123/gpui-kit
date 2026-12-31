@@ -4,7 +4,9 @@ mod candlestick_chart;
 mod line_chart;
 mod pie_chart;
 mod radar_chart;
+mod radial_bar_chart;
 mod sankey_chart;
+mod scatter_chart;
 
 pub use area_chart::AreaChart;
 pub use bar_chart::BarChart;
@@ -12,7 +14,9 @@ pub use candlestick_chart::CandlestickChart;
 pub use line_chart::LineChart;
 pub use pie_chart::PieChart;
 pub use radar_chart::{RadarChart, RadarLabel};
+pub use radial_bar_chart::RadialBarChart;
 pub use sankey_chart::{SankeyChart, SankeyLabel};
+pub use scatter_chart::ScatterChart;
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -124,6 +128,20 @@ pub(crate) fn reveal_mask(
     })
 }
 
+/// Default series colors start at `chart_2`, the color of a single series.
+/// Alternate light and dark steps when the theme uses shades of one color.
+pub(crate) fn series_color(ix: usize, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let colors = [
+        theme.chart_2,
+        theme.chart_4,
+        theme.chart_1,
+        theme.chart_5,
+        theme.chart_3,
+    ];
+    colors[ix % colors.len()]
+}
+
 /// The size of the dot marking the hovered data point.
 pub(crate) const HOVER_DOT_SIZE: Pixels = px(8.);
 
@@ -164,6 +182,15 @@ pub(crate) struct ValueExtent {
 }
 
 impl ValueExtent {
+    pub(crate) fn new(lo: f64, hi: f64, bottom: f32, top: f32) -> Self {
+        Self {
+            lo,
+            hi,
+            bottom,
+            top,
+        }
+    }
+
     /// The value the scale puts at pixel `y`.
     pub(crate) fn value_at(&self, y: f32) -> f64 {
         if self.bottom == self.top {
@@ -190,7 +217,8 @@ impl ValueExtent {
 /// A pinned `domain` maps its ends onto that range; otherwise the scale fits
 /// `values` from zero. Non-finite values have no place on the axis and are left
 /// out, so one NaN does not flatten every point; nothing finite is a flat zero
-/// axis.
+/// axis. Values that are all zero get an axis up to one, so they have a place
+/// on it: the baseline.
 pub(crate) fn point_value_scale<Y>(
     values: impl IntoIterator<Item = Y>,
     domain: Option<(Y, Y)>,
@@ -200,6 +228,7 @@ pub(crate) fn point_value_scale<Y>(
 where
     Y: PlotValue,
 {
+    let pinned = domain.is_some();
     let mut domain: Vec<Y> = match domain {
         Some((min, max)) => vec![min, max],
         None => values.into_iter().chain(Some(Y::zero())).collect(),
@@ -210,10 +239,16 @@ where
     if domain.is_empty() {
         domain.push(Y::zero());
     }
-    let (lo, hi) = domain
+    let (lo, mut hi) = domain
         .iter()
         .filter_map(|v| v.to_f64())
         .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    // An automatic domain ends in an extra zero. With at least one real
+    // sample and only zeros, reuse a slot for the upper bound.
+    if !pinned && domain.len() > 1 && lo == 0. && hi == 0. {
+        domain[0] = Y::one();
+        hi = 1.;
+    }
     let extent = ValueExtent {
         lo,
         hi,
@@ -256,10 +291,16 @@ pub(crate) type TickFormat = Rc<dyn Fn(f64) -> SharedString>;
 
 /// The default tick label: whole numbers bare, the rest to one decimal.
 pub(crate) fn format_tick(value: f64) -> SharedString {
-    if (value - value.round()).abs() < 0.001 {
-        format!("{:.0}", value).into()
+    let text = if (value - value.round()).abs() < 0.001 {
+        format!("{:.0}", value)
     } else {
-        format!("{:.1}", value).into()
+        format!("{:.1}", value)
+    };
+    // A tick computed a float step below zero, or a negative zero, would
+    // otherwise read "-0" or "-0.0".
+    match text.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_string().into(),
+        _ => text.into(),
     }
 }
 
@@ -380,18 +421,29 @@ impl<T: 'static> TooltipContent<T> {
             Some(title) => tooltip.title(title),
             None => tooltip,
         };
-        for (ix, (swatch, name, value)) in rows()?.into_iter().enumerate() {
-            tooltip = tooltip.row(swatch, name, self.value_text(d, ix, value));
-            if let Some(color) = self.value_color.as_ref() {
-                tooltip = tooltip.value_color(color(d, ix, value));
-            }
+        for (ix, row) in rows()?.into_iter().enumerate() {
+            tooltip = self.row(tooltip, d, ix, row);
         }
         Some(tooltip)
     }
+
+    fn row(
+        &self,
+        tooltip: Tooltip,
+        d: &T,
+        ix: usize,
+        (swatch, name, value): (Hsla, SharedString, f64),
+    ) -> Tooltip {
+        let tooltip = tooltip.row(swatch, name, self.value_text(d, ix, value));
+        match self.value_color.as_ref() {
+            Some(color) => tooltip.value_color(color(d, ix, value)),
+            None => tooltip,
+        }
+    }
 }
 
-/// The grid, value-axis labels and reference lines a point chart (`LineChart`,
-/// `AreaChart`) draws, and the builders both charts forward to it.
+/// The grid, value-axis labels and reference lines shared by `LineChart`,
+/// `AreaChart`, and `CandlestickChart`, and the builders they forward to it.
 pub(crate) struct PointAxes {
     pub(crate) y_axis: bool,
     pub(crate) y_axis_label_placement: AxisLabelPlacement,
@@ -434,6 +486,11 @@ impl PointAxes {
         }
     }
 
+    /// Reset the measured gutter back to the minimum when no extent is available.
+    pub(crate) fn reset_y_label_gap(&mut self) {
+        self.y_label_gap = VALUE_AXIS_GAP;
+    }
+
     /// Measure the gutter the y labels need outside the plot, before the x
     /// scale is laid out past it.
     pub(crate) fn measure_y_labels(
@@ -472,7 +529,10 @@ impl PointAxes {
         let left = self.plot_left();
         Bounds {
             origin: bounds.origin + point(px(left), px(0.)),
-            size: Size::new(bounds.size.width - px(left), px(height)),
+            size: Size::new(
+                (bounds.size.width - px(left)).max(px(0.)),
+                px(height.max(0.)),
+            ),
         }
     }
 
@@ -495,9 +555,13 @@ impl PointAxes {
         cx: &mut App,
     ) {
         let plot = self.plot_bounds(bounds, height);
-        let mut rows = self.tick_positions(height);
-        rows.pop();
         let width = plot.size.width.as_f32();
+        let plot_height = plot.size.height.as_f32();
+        if width <= 0. || plot_height <= 0. {
+            return;
+        }
+        let mut rows = self.tick_positions(plot_height);
+        rows.pop();
         let columns: Vec<f32> = (0..self.grid_columns)
             .map(|i| width * i as f32 / self.grid_columns as f32)
             .collect();
@@ -598,7 +662,7 @@ pub(crate) fn pinned_plot_mask(bounds: Bounds<Pixels>, height: f32) -> ContentMa
 pub(crate) fn build_point_x_labels<T, X>(
     data: &[T],
     x_fn: &dyn Fn(&T) -> X,
-    x_scale: &ScalePoint<X>,
+    x_scale: &ScalePoint<impl PartialEq>,
     point_count: usize,
     labeled: &[bool],
     color: Hsla,
@@ -623,6 +687,24 @@ where
             })
         })
         .collect()
+}
+
+/// The first datum in the hovered band and the band's center. Repeated
+/// categories share a slot, so slot n first occurs at row n or later.
+/// For distinct categories the first lookup succeeds. Reserved slots
+/// past the last category have no datum.
+fn hovered_band<T, X: Eq + Hash>(
+    data: &[T],
+    category: &dyn Fn(&T) -> X,
+    scale: &ScaleBand<X>,
+    position: f32,
+) -> Option<(usize, f32)> {
+    let band = scale.nearest_index(position);
+    let half = scale.band_width() / 2.;
+    data.iter().enumerate().skip(band).find_map(|(row, datum)| {
+        let center = scale.tick(&category(datum))? + half;
+        (scale.nearest_index(center) == band).then_some((row, center))
+    })
 }
 
 /// Build axis labels for band-based scales (`BarChart`, `CandlestickChart`).
@@ -671,6 +753,20 @@ mod tests {
 
     fn chart() -> PieChart<f32> {
         PieChart::new([1., 2.])
+    }
+
+    #[test]
+    fn a_tick_at_zero_never_reads_minus_zero() {
+        // The tick at zero on a -7..3 axis lands a float step below zero.
+        let (_, extent) = super::point_value_scale([0f64], Some((-7., 3.)), 100., (0., 0.));
+        assert_eq!(super::format_tick(extent.value_at(30.)), "0");
+
+        assert_eq!(super::format_tick(-1e-7), "0");
+        assert_eq!(super::format_tick(-0.04), "0.0");
+        assert_eq!(super::format_tick(-0.), "0");
+        // Real negatives keep their sign.
+        assert_eq!(super::format_tick(-2.), "-2");
+        assert_eq!(super::format_tick(-0.5), "-0.5");
     }
 
     #[test]
@@ -856,6 +952,29 @@ mod tests {
         assert_eq!(extent.value_at(0.), 0.);
     }
 
+    /// A series that is zero everywhere is a line along the bottom of the
+    /// plot, not an empty chart.
+    #[test]
+    fn a_series_of_zeros_lies_on_the_baseline() {
+        use super::point_value_scale;
+        use crate::plot::scale::Scale;
+
+        let (scale, extent) = point_value_scale([0f64, 0.], None, 100., (10., 5.));
+        assert_eq!(scale.tick(&0.), Some(95.));
+        assert_eq!(extent.position_of(0.), Some(95.));
+
+        let (scale, _) = point_value_scale([f32::NAN, 0.], None, 100., (0., 0.));
+        assert_eq!(scale.tick(&0.), Some(100.));
+        let (scale, _) = point_value_scale([f64::NAN], None, 100., (0., 0.));
+        assert_eq!(scale.tick(&0.), None);
+        let (scale, _) = point_value_scale([0., -2.], None, 100., (0., 0.));
+        assert_eq!(scale.tick(&0.), Some(0.));
+
+        // A pinned domain is drawn as it was asked for.
+        let (scale, _) = point_value_scale([0f64], Some((0., 0.)), 100., (0., 0.));
+        assert_eq!(scale.tick(&0.), None);
+    }
+
     /// Unset, the tooltip reads the chart's own title and the raw number;
     /// set, the caller's text replaces both.
     #[test]
@@ -1030,12 +1149,12 @@ mod tests {
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
             crate::test_redraw(window, cx);
-            let border: Background = cx.theme().border.into();
+            let grid: Background = cx.theme().chart_grid.into();
             let quads = window.painted_quads();
             let last_grid = quads
                 .iter()
-                .rposition(|q| q.background == border)
-                .expect("axis and grid quads");
+                .rposition(|q| q.background == grid)
+                .expect("grid quads");
             let candle_ixs: Vec<usize> = quads
                 .iter()
                 .enumerate()

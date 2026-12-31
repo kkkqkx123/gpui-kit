@@ -68,6 +68,7 @@ mod sheet_story;
 #[cfg(not(target_family = "wasm"))]
 mod shell_story;
 mod shimmer_story;
+mod shortcut_input_story;
 mod sidebar_story;
 mod skeleton_story;
 mod slider_story;
@@ -154,6 +155,7 @@ pub use sheet_story::SheetStory;
 #[cfg(not(target_family = "wasm"))]
 pub use shell_story::ShellStory;
 pub use shimmer_story::ShimmerStory;
+pub use shortcut_input_story::ShortcutInputStory;
 pub use sidebar_story::SidebarStory;
 pub use skeleton_story::SkeletonStory;
 pub use slider_story::SliderStory;
@@ -182,6 +184,7 @@ pub(crate) fn init(cx: &mut App) {
     rating_story::init(cx);
     number_input_story::init(cx);
     textarea_story::init(cx);
+    editor_story::init(cx);
     select_story::init(cx);
     popover_story::init(cx);
     menu_story::init(cx);

@@ -35,7 +35,7 @@ animation.
 
 ### Setup Application Root View
 
-Like Dialog, you need to set up your application's root view to render the dialog layer. See [Dialog documentation](./dialog.md#setup-application-root-view) for details.
+Like Dialog, you need to set up your application's root view to render the dialog layer. See [Dialog documentation](./dialog.md#where-dialogs-render) for details.
 
 ### Basic AlertDialog (Declarative API)
 
@@ -137,11 +137,14 @@ AlertDialog::new(cx)
 Open a dialog imperatively using `WindowExt::open_alert_dialog`:
 
 ```rust
+use gpui_kit::component::button::ButtonVariant;
+
 window.open_alert_dialog(cx, |alert, _, _| {
     alert
         .title("Delete File")
         .description("Are you sure you want to delete this file? This action cannot be undone.")
         .show_cancel(true)
+        .ok_variant(ButtonVariant::Danger)
         .on_ok(|_, window, cx| {
             window.push_notification("File deleted", cx);
             true // Return true to close dialog
@@ -191,6 +194,24 @@ window.open_alert_dialog(cx, move |alert, _, _| {
         )
 })
 ```
+
+### Initial Focus and Enter
+
+A dialog opened with `open_alert_dialog` that shows the default OK and Cancel
+buttons focuses the one that is safe to run with Enter:
+
+- With the default `Primary` OK button, OK takes focus and Enter confirms.
+- With any other `ok_variant`, such as `ButtonVariant::Danger`, Cancel takes
+  focus, so a stray Enter does not run a destructive action.
+
+A custom `footer`, or a `DialogFooter` placed in the `content`, follows the
+same rule. Its `primary()` button takes focus, even after other controls such as
+a "Don't ask again" checkbox. Without a primary button, or while that button is
+disabled, the first control in the footer takes focus. A button that opens a
+menu or popover does not count as the primary one.
+
+A control in the dialog body takes focus before the footer. Escape always
+cancels unless `keyboard(false)` is set.
 
 ### AlertDialog with Icon
 

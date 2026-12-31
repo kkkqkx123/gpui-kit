@@ -102,7 +102,7 @@ impl OtpState {
     fn edit_value(value: &str, key: &str, key_char: Option<&str>, length: usize) -> Option<String> {
         let mut chars: Vec<char> = value.chars().collect();
         if key == "backspace" {
-            chars.pop();
+            chars.pop()?;
         } else {
             let digit = key
                 .chars()
@@ -119,6 +119,13 @@ impl OtpState {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        // Ctrl-1 is a shortcut of the application, not a digit.
+        if (modifiers.control || modifiers.alt || modifiers.platform)
+            && event.keystroke.key != "backspace"
+        {
+            return;
+        }
         let Some(value) = Self::edit_value(
             &self.value,
             &event.keystroke.key,
@@ -196,9 +203,10 @@ impl ParentElement for OtpInput {
 impl RenderOnce for OtpInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state;
+        let focus_handle = state.read(cx).focus_handle.clone();
         div()
             .id(("base-otp-input", state.entity_id()))
-            .track_focus(&state.read(cx).focus_handle)
+            .track_focus(&focus_handle.tab_stop(!self.disabled))
             .when(!self.disabled, |this| {
                 this.on_key_down(window.listener_for(&state, OtpState::on_key_down))
             })
@@ -209,7 +217,7 @@ impl RenderOnce for OtpInput {
 
 #[cfg(test)]
 mod tests {
-    use super::OtpState;
+    use super::*;
 
     #[test]
     fn keyboard_editing_backspaces_and_stops_at_length() {
@@ -217,6 +225,7 @@ mod tests {
             OtpState::edit_value("12", "backspace", None, 4).as_deref(),
             Some("1")
         );
+        assert_eq!(OtpState::edit_value("", "backspace", None, 4), None);
         assert_eq!(
             OtpState::edit_value("12", "３", None, 4).as_deref(),
             Some("123")
@@ -233,5 +242,145 @@ mod tests {
         let value: gpui::SharedString = "token-over-length".into();
         assert_eq!(value.as_ref(), "token-over-length");
         assert_eq!(OtpState::edit_value("token", "x", None, 2), None);
+    }
+
+    #[gpui::test]
+    fn a_shortcut_with_a_digit_is_not_typed(cx: &mut gpui::TestAppContext) {
+        let (fields, cx) = cx.add_window_view(|window, cx| Fields {
+            otp: cx.new(|cx| OtpState::new(6, window, cx).default_value("12")),
+            disabled: false,
+            next: cx.focus_handle(),
+        });
+        let otp = fields.read_with(cx, |fields, _| fields.otp.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            otp.update(cx, |otp, cx| otp.focus(window, cx));
+        });
+
+        for shortcut in ["ctrl-1", "alt-2", "cmd-3", "ctrl-shift-4"] {
+            cx.simulate_keystrokes(shortcut);
+            assert_eq!(
+                otp.read_with(cx, |otp, _| otp.value().clone()),
+                "12",
+                "{shortcut}"
+            );
+        }
+
+        cx.simulate_keystrokes("3");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "123");
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "12");
+    }
+
+    #[gpui::test]
+    fn backspacing_an_empty_code_skips_change_and_propagates(cx: &mut gpui::TestAppContext) {
+        struct Host {
+            otp: Entity<OtpState>,
+            changes: usize,
+            parent_backspaces: usize,
+            _subscription: Subscription,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                        if event.keystroke.key == "backspace" {
+                            this.parent_backspaces += 1;
+                        }
+                    }))
+                    .child(OtpInput::new(&self.otp))
+            }
+        }
+
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let otp = cx.new(|cx| OtpState::new(6, window, cx));
+            let _subscription = cx.subscribe(&otp, |this: &mut Host, _, event: &OtpEvent, _| {
+                if *event == OtpEvent::Change {
+                    this.changes += 1;
+                }
+            });
+            Host {
+                otp,
+                changes: 0,
+                parent_backspaces: 0,
+                _subscription,
+            }
+        });
+        let otp = host.read_with(cx, |host, _| host.otp.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            otp.update(cx, |otp, cx| otp.focus(window, cx));
+        });
+
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (0, 1)
+        );
+
+        cx.simulate_keystrokes("1");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "1");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (1, 1)
+        );
+
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (2, 1)
+        );
+
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(otp.read_with(cx, |otp, _| otp.value().clone()), "");
+        assert_eq!(
+            host.read_with(cx, |host, _| (host.changes, host.parent_backspaces)),
+            (2, 2)
+        );
+    }
+
+    struct Fields {
+        otp: Entity<OtpState>,
+        disabled: bool,
+        next: FocusHandle,
+    }
+
+    impl Render for Fields {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(OtpInput::new(&self.otp).disabled(self.disabled))
+                .child(div().track_focus(&self.next))
+        }
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_input_unless_it_is_disabled(cx: &mut gpui::TestAppContext) {
+        let (fields, cx) = cx.add_window_view(|window, cx| Fields {
+            otp: cx.new(|cx| OtpState::new(6, window, cx)),
+            disabled: false,
+            next: cx.focus_handle().tab_stop(true),
+        });
+        let focus_next = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.blur(cx);
+                window.focus_next(cx);
+                let fields = fields.read(cx);
+                (
+                    fields.otp.focus_handle(cx).is_focused(window),
+                    fields.next.is_focused(window),
+                )
+            })
+        };
+        assert_eq!(focus_next(cx), (true, false));
+
+        fields.update(cx, |fields, cx| {
+            fields.disabled = true;
+            cx.notify();
+        });
+        assert_eq!(focus_next(cx), (false, true));
     }
 }

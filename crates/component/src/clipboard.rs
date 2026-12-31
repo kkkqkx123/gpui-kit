@@ -22,6 +22,8 @@ pub struct Clipboard {
     tooltip_text: Option<SharedString>,
     tooltip_show_delay: Option<Duration>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
+    outline: bool,
     size: Size,
 }
 
@@ -44,6 +46,8 @@ impl Clipboard {
             tooltip_text: None,
             tooltip_show_delay: None,
             accessibility_label: None,
+            accessibility_id: None,
+            outline: false,
             size: Size::XSmall,
         }
     }
@@ -74,6 +78,18 @@ impl Clipboard {
     /// read, and its tooltip is a hint rather than a name.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.accessibility_id = Some(id.into());
+        self
+    }
+
+    /// Draw the button with an outline, as [`Button::outline`] does. Defaults to a ghost button.
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
         self
     }
 
@@ -123,7 +139,13 @@ impl RenderOnce for Clipboard {
                 IconName::Copy
             })
             .when_some(self.label, |this, label| this.label(label))
-            .ghost()
+            .map(|this| {
+                if self.outline {
+                    this.outline()
+                } else {
+                    this.ghost()
+                }
+            })
             .with_size(self.size)
             .when_some(self.tooltip_text, |this, text| this.tooltip(text))
             .when_some(self.tooltip_show_delay, |this, delay| {
@@ -132,6 +154,7 @@ impl RenderOnce for Clipboard {
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when(!copied, |this| {
                 this.on_click({
                     let state = state.clone();
@@ -184,6 +207,9 @@ mod tests {
             Some("Copy current value")
         );
         assert_eq!(clipboard.label.as_deref(), Some("Copy value"));
+
+        assert!(!clipboard.outline);
+        assert!(clipboard.outline().outline);
     }
 
     /// `Clipboard` names itself `t!("Copy")` when it has no visible label.

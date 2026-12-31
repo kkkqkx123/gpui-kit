@@ -28,8 +28,8 @@ pub fn is_openable_url(url: &str) -> bool {
 /// not a breaking change for embedders.
 #[derive(Clone, Debug, Default)]
 pub struct Capabilities {
-    read_roots: Vec<PathBuf>,
-    write_roots: Vec<PathBuf>,
+    read_roots: Vec<Root>,
+    write_roots: Vec<Root>,
     execute: ExecuteGrant,
     network_hosts: Vec<String>,
     http_requests: Vec<HttpRequestGrant>,
@@ -66,7 +66,7 @@ pub(crate) fn default_env_variables() -> &'static [&'static str] {
 /// This is deliberately separate from [`Capabilities::network_hosts`]: a
 /// plugin may read one REST resource without gaining TCP or WebSocket access to
 /// the same host, or permission to POST to another path on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HttpRequestGrant {
     scheme: String,
     host: String,
@@ -126,6 +126,7 @@ impl HttpRequestGrant {
                 .methods
                 .iter()
                 .any(|allowed| allowed.eq_ignore_ascii_case(method))
+            && !has_ambiguous_segments(path)
             && (self.paths.iter().any(|allowed| allowed == path)
                 || self.path_prefixes.iter().any(|allowed| {
                     path == allowed
@@ -134,6 +135,28 @@ impl HttpRequestGrant {
                             .is_some_and(|suffix| allowed.ends_with('/') || suffix.starts_with('/'))
                 }))
     }
+}
+
+/// Whether a request path could reach a different path once a server decodes
+/// it: a backslash, or a percent escape for `/`, `\\`, `.` or `%`.
+///
+/// Grants are compared against the path as sent. A parsed URL already resolves
+/// literal and simple encoded dot segments, but `%2e%2e%2f`, `%5c` or a double
+/// encoding like `%252e` survive as text that still starts with a granted prefix
+/// while many servers decode them to a path outside it. Such a path matches no
+/// grant; a legitimate API has no reason to send one.
+fn has_ambiguous_segments(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.iter().enumerate().any(|(index, &byte)| match byte {
+        b'\\' => true,
+        b'%' => bytes.get(index + 1..index + 3).is_some_and(|hex| {
+            matches!(
+                hex.to_ascii_uppercase().as_slice(),
+                b"2F" | b"5C" | b"2E" | b"25"
+            )
+        }),
+        _ => false,
+    })
 }
 
 fn effective_port(scheme: &str, port: Option<u16>) -> Option<u16> {
@@ -156,10 +179,63 @@ pub enum ExecuteGrant {
     Unrestricted,
 }
 
-fn add_roots(granted: &mut Vec<PathBuf>, roots: impl IntoIterator<Item = PathBuf>) {
+/// A directory a grant names.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Root {
+    path: PathBuf,
+    /// The directory `path` may not lead out of, links followed. Set for a root
+    /// the manifest writes as one inside the application: a link among the
+    /// application's files must not reach a directory the manifest does not
+    /// show.
+    within: Option<PathBuf>,
+}
+
+impl Root {
+    /// A root the manifest anchors to the application directory.
+    ///
+    /// One that reads as inside the directory is confined to it. One that reads
+    /// as outside, such as `../shared`, is the directory the manifest shows.
+    pub(crate) fn anchored(path: &Path, application: &Path) -> Self {
+        let joined = application.join(path);
+        if normalize(&joined).starts_with(normalize(application)) {
+            return Self {
+                path: joined,
+                within: Some(application.to_path_buf()),
+            };
+        }
+        let Ok(relative) = joined.strip_prefix(application) else {
+            return joined.into();
+        };
+
+        // `link/../../shared` reads as `../shared`, so that is what it opens,
+        // whatever `link` points at.
+        let mut written = PathBuf::new();
+        for component in relative.components() {
+            match component {
+                std::path::Component::ParentDir if written.file_name().is_some() => {
+                    written.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => written.push(other),
+            }
+        }
+        application.join(written).into()
+    }
+}
+
+impl From<PathBuf> for Root {
+    fn from(path: PathBuf) -> Self {
+        Self { path, within: None }
+    }
+}
+
+/// Adds roots the host names itself, so one the manifest also asked for is no
+/// longer confined.
+fn add_roots(granted: &mut Vec<Root>, roots: impl IntoIterator<Item = PathBuf>) {
     for root in roots {
-        if !granted.contains(&root) {
-            granted.push(root);
+        match granted.iter_mut().find(|existing| existing.path == root) {
+            Some(existing) => existing.within = None,
+            None => granted.push(root.into()),
         }
     }
 }
@@ -169,10 +245,10 @@ impl Capabilities {
     /// application asks for before running it. Empty when nothing is granted.
     pub(crate) fn summary(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        let paths = |roots: &[PathBuf]| {
+        let paths = |roots: &[Root]| {
             roots
                 .iter()
-                .map(|root| root.display().to_string())
+                .map(|root| root.path.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -224,12 +300,19 @@ impl Capabilities {
     }
 
     pub fn read_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.read_roots = roots.into_iter().collect();
+        self.read_roots = roots.into_iter().map(Root::from).collect();
         self
     }
 
     pub fn write_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.write_roots = roots.into_iter().collect();
+        self.write_roots = roots.into_iter().map(Root::from).collect();
+        self
+    }
+
+    /// The roots a manifest asks for, each with the directory it is confined to.
+    pub(crate) fn manifest_roots(mut self, read: Vec<Root>, write: Vec<Root>) -> Self {
+        self.read_roots = read;
+        self.write_roots = write;
         self
     }
 
@@ -376,6 +459,16 @@ impl Capabilities {
                 .any(|grant| grant.allows(scheme, host, port, method, path))
     }
 
+    /// Stands for what [`Self::may_get`] answers from, so a cache of loaded
+    /// resources never hands one grant what only another may load.
+    pub(crate) fn network_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut hasher = DefaultHasher::new();
+        self.network_hosts.hash(&mut hasher);
+        self.http_requests.hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Whether a `GET` of an absolute `http` or `https` URL is permitted.
     ///
     /// The URL is parsed the way `fetch` parses it, so a resource that is not
@@ -436,12 +529,37 @@ impl Capabilities {
             return Err(CapabilityError::NotGranted(access));
         }
 
+        let mut refused = None;
         for root in roots {
             // Resolved the same way a path is, because a granted directory need
             // not exist yet and a root reached through a link — `/var` on macOS
             // — must agree with a path that was not.
-            let Some(resolved) = resolved_root(root) else {
+            let Some(resolved) = resolved_root(&root.path) else {
                 continue;
+            };
+
+            // Asked on every call rather than when the grant is made: a link
+            // can take the directory's place while the application runs.
+            let within = match &root.within {
+                None => None,
+                Some(within) => match resolved_root(within) {
+                    Some(within) if resolved.starts_with(&within) => Some(within),
+                    _ => {
+                        // A relative path belongs to the first root, so using
+                        // the next one would act on a different file.
+                        if path.is_relative() || normalize(path).starts_with(normalize(&root.path))
+                        {
+                            refused.get_or_insert_with(|| CapabilityError::RootLeavesApplication {
+                                root: root.path.clone(),
+                                access,
+                            });
+                        }
+                        if path.is_relative() {
+                            break;
+                        }
+                        continue;
+                    }
+                },
             };
 
             // An absolute path is allowed if it is already inside a root, so it
@@ -494,11 +612,8 @@ impl Capabilities {
             // the host saying that directory is the application's. Making it is
             // honouring the grant, not exceeding it. A *read* grant on a missing
             // directory has nothing to offer and stays a denial.
-            if access == Access::Write && !resolved.exists() {
-                let _ = std::fs::create_dir_all(&resolved);
-            }
-
-            let Ok(dir) = Dir::open_ambient_dir(&resolved, ambient_authority()) else {
+            let create = access == Access::Write && !resolved.exists();
+            let Ok(dir) = open_root(&resolved, within.as_deref(), create) else {
                 continue;
             };
 
@@ -519,10 +634,34 @@ impl Capabilities {
             });
         }
 
-        Err(CapabilityError::OutsideRoots {
+        Err(refused.unwrap_or_else(|| CapabilityError::OutsideRoots {
             path: path.to_path_buf(),
             access,
-        })
+        }))
+    }
+}
+
+/// Opens a resolved root, making it first when `create` is set.
+///
+/// A confined root is reached through a handle on the directory it is confined
+/// to, so a link put in its place after it was resolved is refused too.
+fn open_root(resolved: &Path, within: Option<&Path>, create: bool) -> std::io::Result<Dir> {
+    let Some(within) = within else {
+        if create {
+            let _ = std::fs::create_dir_all(resolved);
+        }
+        return Dir::open_ambient_dir(resolved, ambient_authority());
+    };
+
+    let dir = Dir::open_ambient_dir(within, ambient_authority())?;
+    match resolved.strip_prefix(within) {
+        Ok(relative) if !relative.as_os_str().is_empty() => {
+            if create {
+                let _ = dir.create_dir_all(relative);
+            }
+            dir.open_dir(relative)
+        }
+        _ => Ok(dir),
     }
 }
 
@@ -554,6 +693,7 @@ impl Access {
 pub enum CapabilityError {
     NotGranted(Access),
     OutsideRoots { path: PathBuf, access: Access },
+    RootLeavesApplication { root: PathBuf, access: Access },
     ExecuteDenied(String),
     StorageDenied,
 }
@@ -571,6 +711,12 @@ impl std::fmt::Display for CapabilityError {
                 f,
                 "`{}` is outside every granted {} root",
                 path.display(),
+                access.as_str()
+            ),
+            CapabilityError::RootLeavesApplication { root, access } => write!(
+                f,
+                "`{}` in capabilities.fs.{} leads out of the application directory through a link; to grant that directory, write its own path",
+                root.display(),
                 access.as_str()
             ),
             CapabilityError::ExecuteDenied(command) => write!(
@@ -779,6 +925,41 @@ mod tests {
             "http://127.0.0.1/",
             "file:///etc/passwd",
             "gpui-kit.com",
+        ] {
+            assert!(!capabilities.may_get(denied), "accepted {denied}");
+        }
+    }
+
+    #[test]
+    fn an_encoded_separator_or_dot_segment_cannot_leave_a_path_grant() {
+        let capabilities = Capabilities::new().http_requests([HttpRequestGrant::new(
+            "api.example.com",
+            ["GET"],
+            ["/v1/status"],
+            ["/v1/quotes/", "/v2"],
+        )]);
+        for allowed in [
+            "https://api.example.com/v1/quotes/AAPL",
+            "https://api.example.com/v1/quotes/A%20B",
+            "https://api.example.com/v1/quotes/a.b",
+            "https://api.example.com/v2/x",
+            "https://api.example.com/v1/status",
+        ] {
+            assert!(capabilities.may_get(allowed), "refused {allowed}");
+        }
+        for denied in [
+            "https://api.example.com/v1/quotes/%2e%2e/admin",
+            "https://api.example.com/v1/quotes/.%2E/admin",
+            "https://api.example.com/v1/quotes/%2E%2E%2fadmin",
+            "https://api.example.com/v1/quotes/..%2fadmin",
+            "https://api.example.com/v1/quotes/..%2Fadmin",
+            "https://api.example.com/v1/quotes/..%5cadmin",
+            "https://api.example.com/v1/quotes/..%5Cadmin",
+            "https://api.example.com/v1/quotes/..\\admin",
+            "https://api.example.com/v1/quotes/%252e%252e/admin",
+            "https://api.example.com/v1/quotes/..%252fadmin",
+            "https://api.example.com/v2%2f..%2fadmin",
+            "https://api.example.com/v1/status%2f..%2fadmin",
         ] {
             assert!(!capabilities.may_get(denied), "accepted {denied}");
         }

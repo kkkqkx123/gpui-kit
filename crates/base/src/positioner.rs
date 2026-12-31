@@ -5,9 +5,9 @@
 //! tooltips, and menus.
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Decorations, Display, Edges, Element, GlobalElementId,
-    Half as _, HitboxBehavior, InspectorElementId, LayoutId, ParentElement, Pixels, Point,
-    Position, Size, Style, Window, point, px,
+    Anchor, AnyElement, App, Bounds, Decorations, Display, Edges, Element, ElementId,
+    GlobalElementId, Half as _, HitboxBehavior, InspectorElementId, LayoutId, ParentElement,
+    Pixels, Point, Position, Size, Style, Window, point, px,
 };
 
 use crate::{LayoutDirection, Placement, beyond_window::beyond_window_area};
@@ -302,8 +302,14 @@ fn resolve_in(
             align,
             offset,
         } => {
-            let placement =
-                resolve_placement(trigger_bounds, popup_size, viewport_size, margin, placement);
+            let placement = resolve_placement(
+                trigger_bounds,
+                popup_size,
+                offset,
+                viewport_size,
+                margin,
+                placement,
+            );
             let origin = side_origin(
                 trigger_bounds,
                 popup_size,
@@ -320,13 +326,17 @@ fn resolve_in(
     }
 }
 
+/// The side to place the popup on. A side fits when it has room for the
+/// popup and the `offset` gap before it.
 fn resolve_placement(
     trigger_bounds: Bounds<Pixels>,
     popup_size: Size<Pixels>,
+    offset: Pixels,
     viewport_size: Size<Pixels>,
     margin: Edges<Pixels>,
     preferred: Option<Placement>,
 ) -> Placement {
+    let popup_size = Size::new(popup_size.width + offset, popup_size.height + offset);
     let right_limit = (viewport_size.width - margin.right).max(margin.left);
     let bottom_limit = (viewport_size.height - margin.bottom).max(margin.top);
     let available_left = (trigger_bounds.left() - margin.left).max(px(0.));
@@ -405,6 +415,31 @@ fn clamp(
     bounds
 }
 
+thread_local! {
+    /// Whether a [`Positioner`] lays out or prepaints its children right now.
+    static PLACING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lays out or prepaints the children of a [`Positioner`].
+fn placing<R>(f: impl FnOnce() -> R) -> R {
+    let outer = PLACING.replace(true);
+    let result = f();
+    PLACING.set(outer);
+    result
+}
+
+/// Whether the view rendering right now is placed by a [`Positioner`], which
+/// keeps it off the window's edges, rather than being part of the page.
+///
+/// True at any depth: a whole page shown inside a popup is in it too.
+///
+/// GPUI Fast can draw a view again without what is around it, unless a
+/// `deferred` is. This is then false in a popup too.
+#[doc(hidden)]
+pub fn in_popup() -> bool {
+    PLACING.get()
+}
+
 impl ParentElement for Positioner {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -415,7 +450,7 @@ impl Element for Positioner {
     type RequestLayoutState = PositionerState;
     type PrepaintState = ();
 
-    fn id(&self) -> Option<gpui::ElementId> {
+    fn id(&self) -> Option<ElementId> {
         None
     }
 
@@ -430,11 +465,16 @@ impl Element for Positioner {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let child_layout_ids = self
-            .children
-            .iter_mut()
-            .map(|child| child.request_layout(window, cx))
-            .collect::<Vec<_>>();
+        // A popup is never its select root's trigger, even though `deferred`
+        // lays it out inside the root.
+        let child_layout_ids = crate::select::outside_triggers(|| {
+            placing(|| {
+                self.children
+                    .iter_mut()
+                    .map(|child| child.request_layout(window, cx))
+                    .collect::<Vec<_>>()
+            })
+        });
         let layout_id = window.request_layout(
             Style {
                 position: Position::Absolute,
@@ -511,10 +551,13 @@ impl Element for Positioner {
         let offset = position.bounds.origin - bounds.origin;
         let offset = point(offset.x.round(), offset.y.round());
 
-        window.with_element_offset(offset, |window| {
-            for child in &mut self.children {
-                child.prepaint(window, cx);
-            }
+        // A cached view and the rows of a list render as they are prepainted.
+        placing(|| {
+            window.with_element_offset(offset, |window| {
+                for child in &mut self.children {
+                    child.prepaint(window, cx);
+                }
+            })
         });
     }
 
@@ -566,6 +609,89 @@ mod tests {
             viewport(),
             Edges::all(MARGIN),
         )
+    }
+
+    /// What is around a popup is not in it: beside one popup in another, after
+    /// a popup with nothing in it, whose prepaint returns early, and after both.
+    /// Each popup is in a `deferred`, or none is.
+    #[gpui::test]
+    fn only_what_a_positioner_places_is_in_a_popup(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            AnyView, AppContext as _, Context, Entity, IntoElement, Render, StyleRefinement,
+            Styled as _, div,
+        };
+
+        struct Probe {
+            in_popup: Rc<Cell<Option<bool>>>,
+        }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.in_popup.set(Some(in_popup()));
+                div().size(px(10.))
+            }
+        }
+
+        /// Six probes, drawn as cached views, which render in prepaint, or not.
+        struct Host {
+            probes: Vec<Entity<Probe>>,
+            cached: bool,
+            in_deferred: bool,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let probe = |ix: usize| {
+                    let probe = self.probes[ix].clone();
+                    if self.cached {
+                        AnyView::from(probe)
+                            .cached(StyleRefinement::default().size(px(10.)))
+                            .into_any_element()
+                    } else {
+                        probe.into_any_element()
+                    }
+                };
+                let popup = |children: Vec<AnyElement>| {
+                    let popup =
+                        Positioner::corner(Anchor::TopLeft, Point::default()).children(children);
+                    if self.in_deferred {
+                        gpui::deferred(popup).into_any_element()
+                    } else {
+                        popup.into_any_element()
+                    }
+                };
+                div()
+                    .child(probe(0))
+                    .child(popup(vec![
+                        probe(1),
+                        popup(vec![probe(2)]),
+                        popup(Vec::new()),
+                        probe(3),
+                    ]))
+                    .child(probe(4))
+                    .child(popup(Vec::new()))
+                    .child(probe(5))
+            }
+        }
+
+        for (cached, in_deferred) in [(false, false), (false, true), (true, false), (true, true)] {
+            let seen: Vec<_> = (0..6).map(|_| Rc::new(Cell::new(None))).collect();
+            let (_, cx) = cx.add_window_view(|_, cx| Host {
+                probes: seen
+                    .iter()
+                    .map(|in_popup| {
+                        let in_popup = in_popup.clone();
+                        cx.new(|_| Probe { in_popup })
+                    })
+                    .collect(),
+                cached,
+                in_deferred,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                seen.iter().map(|seen| seen.get()).collect::<Vec<_>>(),
+                [false, true, true, true, false, false].map(Some),
+                "cached: {cached}, in_deferred: {in_deferred}"
+            );
+        }
     }
 
     #[test]
@@ -693,6 +819,26 @@ mod tests {
         );
 
         assert_eq!(position.bounds.top(), px(228.));
+    }
+
+    #[test]
+    fn side_flips_when_the_offset_leaves_no_room() {
+        // Below the trigger is 76px, exactly the popup's height, so the 8px
+        // gap does not fit there; above there is plenty of room.
+        let position = resolve(
+            Strategy::Side {
+                trigger_bounds: trigger(200., 300., 40., 20.),
+                placement: Some(Placement::Bottom),
+                align: Align::Center,
+                offset: px(8.),
+            },
+            Size::new(px(40.), px(76.)),
+            viewport(),
+            Edges::all(MARGIN),
+        );
+
+        assert_eq!(position.placement, Some(Placement::Top));
+        assert_eq!(position.bounds.bottom(), px(292.));
     }
 
     #[test]

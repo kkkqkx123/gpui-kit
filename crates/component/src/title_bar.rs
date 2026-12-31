@@ -301,6 +301,15 @@ impl RenderOnce for WindowControl {
             .active(|style| style.bg(active_bg).text_color(hover_fg))
             .when(is_windows, |this| {
                 this.window_control_area(icon.window_control_area())
+                    // Windows acts on the button through the caption hit test.
+                    // Mark the press as taken so the bar does not read it, plus
+                    // any drift, as the start of a window move: that move
+                    // releases the mouse capture the press holds, and the click
+                    // is lost. Propagation is left alone so the native press
+                    // still ends in the button's action.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
             })
             .when(is_linux, |this| {
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -441,6 +450,32 @@ impl Render for TitleBarState {
     }
 }
 
+fn title_bar_horizontal_padding(
+    left_padding: Pixels,
+    fullscreen_inset: Pixels,
+    is_macos: bool,
+    is_linux: bool,
+    is_fullscreen: bool,
+    is_rtl: bool,
+) -> (Pixels, Pixels) {
+    if is_linux {
+        (left_padding, px(0.))
+    } else if is_macos {
+        // AppKit hides native traffic lights in fullscreen, so drop the
+        // reserved traffic-light padding there to avoid a dead gap.
+        let traffic_light_padding = if is_fullscreen { px(0.) } else { left_padding };
+        if is_rtl {
+            (traffic_light_padding, fullscreen_inset)
+        } else {
+            (traffic_light_padding + fullscreen_inset, px(0.))
+        }
+    } else if is_rtl {
+        (px(0.), left_padding + fullscreen_inset)
+    } else {
+        (left_padding + fullscreen_inset, px(0.))
+    }
+}
+
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
@@ -490,6 +525,15 @@ impl RenderOnce for TitleBar {
             }
         };
 
+        let (left_padding, right_padding) = title_bar_horizontal_padding(
+            TITLE_BAR_LEFT_PADDING,
+            fullscreen_inset,
+            is_macos,
+            is_linux,
+            window.is_fullscreen(),
+            is_rtl,
+        );
+
         div().flex_shrink_0().child(
             div()
                 .id("title-bar")
@@ -499,18 +543,10 @@ impl RenderOnce for TitleBar {
                 .justify_between()
                 .h(TITLE_BAR_HEIGHT)
                 // macOS draws its traffic lights on the left whatever the
-                // direction; elsewhere the padding is on the start edge.
-                .map(|this| {
-                    if is_linux {
-                        this.pl(TITLE_BAR_LEFT_PADDING)
-                    } else if is_macos && is_rtl {
-                        this.pl(TITLE_BAR_LEFT_PADDING).pr(fullscreen_inset)
-                    } else if is_macos {
-                        this.pl(TITLE_BAR_LEFT_PADDING + fullscreen_inset)
-                    } else {
-                        this.ps(TITLE_BAR_LEFT_PADDING + fullscreen_inset, cx)
-                    }
-                })
+                // direction while windowed, and hides them in fullscreen;
+                // elsewhere the padding is on the start edge.
+                .when(left_padding > px(0.), |this| this.pl(left_padding))
+                .when(right_padding > px(0.), |this| this.pr(right_padding))
                 .rounded_tl(radii.top_left)
                 .rounded_tr(radii.top_right)
                 .border_b_1()
@@ -585,6 +621,9 @@ impl RenderOnce for TitleBar {
                         .justify_between()
                         .flex_shrink_0()
                         .flex_1()
+                        // Without it the bar is never narrower than its content,
+                        // and wide content pushes the window controls off the window.
+                        .min_w_0()
                         .when(!is_web, |this| {
                             this.window_control_area(WindowControlArea::Drag)
                                 .when(is_linux && window.is_fullscreen(), |this| {
@@ -741,6 +780,51 @@ mod tests {
 
     const CONTENT: &str = "title-bar-content";
 
+    const WIDE_CONTENT_END: &str = "title-bar-wide-content-end";
+
+    struct WideBar;
+
+    impl Render for WideBar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            TitleBar::new().child(
+                div()
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().w(px(5000.)).child("Tabs")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(10.))
+                            .debug_selector(|| WIDE_CONTENT_END.to_string()),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn wide_content_stays_inside_the_window(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let view = cx.new(|_| WideBar);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), {
+                let view = view.clone();
+                move |window, cx| cx.new(|cx| crate::Root::new(view.clone(), window, cx))
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let end = cx.debug_bounds(WIDE_CONTENT_END).expect("the end is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(end.right() <= width, "{:?} > {:?}", end.right(), width);
+    }
+
     struct Bar {
         window_controls: bool,
         start_padding: Option<Pixels>,
@@ -864,13 +948,82 @@ mod tests {
         });
     }
 
+    /// On Windows the controls act through the native caption hit test. A
+    /// press on one that drifts by a pixel must stay the control's, not turn
+    /// into a window move (the test platform panics in `start_window_move`).
+    #[cfg(feature = "test-support")]
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn a_press_on_a_window_control_does_not_move_the_window(cx: &mut TestAppContext) {
+        use gpui::ElementId;
+
+        let mut cx = open_bar(true, None, cx);
+        let close = cx.update(|window, _| {
+            gpui_base::test_support::find(window, &[], &ElementId::from("close"))
+                .expect("the close button is drawn")
+                .bounds()
+        });
+        click_with_drift(&mut cx, close.center());
+    }
+
     #[gpui::test]
     fn fullscreen_adds_an_inset_to_the_default_padding(cx: &mut TestAppContext) {
         let mut cx = open_bar(true, None, cx);
         assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING);
         enter_fullscreen(&mut cx);
         let inset = cx.update(|window, _| rems(0.75).to_pixels(window.rem_size()));
-        assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING + inset);
+        let expected = if cfg!(target_os = "macos") {
+            inset
+        } else {
+            TITLE_BAR_LEFT_PADDING + inset
+        };
+        assert_eq!(content_start(&mut cx), expected);
+    }
+
+    #[test]
+    fn macos_fullscreen_skips_traffic_light_padding() {
+        let traffic_lights = px(80.);
+        let inset = px(12.);
+
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, px(0.), true, false, false, false),
+            (px(80.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, px(0.), true, false, false, true),
+            (px(80.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, inset, true, false, true, false),
+            (px(12.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(traffic_lights, inset, true, false, true, true),
+            (px(0.), px(12.))
+        );
+        // Non-macOS platforms keep their default start padding plus fullscreen inset.
+        assert_eq!(
+            title_bar_horizontal_padding(px(12.), inset, false, false, true, false),
+            (px(24.), px(0.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(px(12.), inset, false, false, true, true),
+            (px(0.), px(24.))
+        );
+        assert_eq!(
+            title_bar_horizontal_padding(px(12.), px(0.), false, true, true, true),
+            (px(12.), px(0.))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn macos_fullscreen_drops_traffic_light_padding_in_rtl(cx: &mut TestAppContext) {
+        cx.update(|cx| LayoutDirection::Rtl.set_global(cx));
+        let mut cx = open_bar(true, None, cx);
+        assert_eq!(content_start(&mut cx), TITLE_BAR_LEFT_PADDING);
+        enter_fullscreen(&mut cx);
+        assert_eq!(content_start(&mut cx), px(0.));
     }
 
     /// Linux lays the title bar out physically: the start controls stay on the
